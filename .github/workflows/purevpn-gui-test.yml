@@ -1,0 +1,14 @@
+name: purevpn-gui-test
+on:
+  push:
+    paths: ['purevpn-gui-test/**', '.github/workflows/purevpn-gui-test.yml']
+  pull_request:
+    paths: ['purevpn-gui-test/**', '.github/workflows/purevpn-gui-test.yml']
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose and pkexec fix
+        run: |
+          python3 -c "import yaml; d=yaml.safe_load(open('purevpn-gui-test/docker-compose.yml')); s=d['services']['purevpn-gui']; cmd=s['command'][2]; assert 'pkexec' in cmd and 'polkitd' in cmd and 'dbus-daemon --system' in cmd; assert 'no-new-privileges' not in str(s); print('purevpn gui compose ok')"
