@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PureVPN CLI package: agent mode (inside VPN container, allowlisted CLI)
 and ui mode (one-page web UI + MCP JSON-RPC over HTTP). Stdlib only."""
-import json, os, re, subprocess, threading, time, urllib.request, urllib.error
+import glob, json, os, re, subprocess, threading, time, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie
 import hashlib, hmac, socket
@@ -15,6 +15,12 @@ TENANT_ID = "9707f41e-21a4-bbc5-dcbc-fdf6b61cc68f"
 PROTOCOLS = ["TCP", "UDP", "WireGuard"]  # CLI lists all three once /lib/modules + nft/kmod present
 PF_PORTS = [8443, 8444, 9443, 18080]
 ISO_RE = re.compile(r"^[A-Z]{2}$")
+_LOG=[]; _LOG_LOCK=threading.Lock()
+def log_event(msg):
+    line=time.strftime("%Y-%m-%dT%H:%M:%S%z")+" "+scrub(msg)[:500]
+    with _LOG_LOCK:
+        _LOG.append(line); del _LOG[:-200]
+    print(line,flush=True)
 
 def scrub(t):
     if not isinstance(t, str): t = str(t)
@@ -220,9 +226,75 @@ def diagnostics():
             out.append("$ " + " ".join(c) + "\nERROR " + scrub(e))
     return {"ok": True, "output": "\n".join(out)[:19000]}
 
+def parse_openvpn_profile(text, name=""):
+    """Scrubbed endpoint/profile facts only; never cert/key/auth material."""
+    out={"file":os.path.basename(name) if name else None,"protocol":None,"remote_host":None,"remote_port":None,"cipher":None,"auth_user_pass":False,"remote_cert_tls":None}
+    for line in (text or "").splitlines():
+        parts=line.strip().split()
+        if not parts: continue
+        if parts[0]=="proto" and len(parts)>1: out["protocol"]=parts[1]
+        elif parts[0]=="remote" and len(parts)>2: out["remote_host"],out["remote_port"]=parts[1],parts[2]
+        elif parts[0] in ("cipher","data-ciphers") and len(parts)>1: out["cipher"]=parts[1]
+        elif parts[0]=="auth-user-pass": out["auth_user_pass"]=True
+        elif parts[0]=="remote-cert-tls" and len(parts)>1: out["remote_cert_tls"]=parts[1]
+    return out
+
+def parse_wireguard_profile(text, name=""):
+    """Endpoint/allowed/DNS only; keys deliberately never returned."""
+    out={"file":os.path.basename(name) if name else None,"endpoint":None,"allowed_ips":None,"dns":None,"persistent_keepalive":None,"address_present":False}
+    for line in (text or "").splitlines():
+        if "=" not in line: continue
+        k,v=[x.strip() for x in line.split("=",1)]
+        lk=k.lower()
+        if lk=="endpoint": out["endpoint"]=v
+        elif lk=="allowedips": out["allowed_ips"]=v
+        elif lk=="dns": out["dns"]=v
+        elif lk=="persistentkeepalive": out["persistent_keepalive"]=v
+        elif lk=="address": out["address_present"]=bool(v)
+    return out
+
+def endpoints_profiles():
+    ovpn=[]
+    for path in sorted(glob.glob("/tmp/*.ovpn"))[-10:]:
+        try: ovpn.append(parse_openvpn_profile(open(path,errors="ignore").read(),path))
+        except Exception: pass
+    wg=[]
+    for path in sorted(glob.glob("/tmp/wg*.conf"))[-5:]:
+        try: wg.append(parse_wireguard_profile(open(path,errors="ignore").read(),path))
+        except Exception: pass
+    wg_live=None
+    try:
+        r=subprocess.run(["wg","show","wg0","endpoints"],capture_output=True,text=True,timeout=10)
+        if r.returncode==0 and r.stdout.strip():
+            # peer public key is first field: drop it, keep endpoint only
+            wg_live=r.stdout.strip().split()[-1]
+    except Exception: pass
+    info=run_cli(["-n"],30)
+    fields={}
+    for line in info.get("output","").splitlines():
+        if ":" in line:
+            k,v=line.split(":",1); fields[k.strip()]=v.strip()
+    return {"ok":True,"openvpn_profiles":ovpn,"wireguard_profiles":wg,
+      "wireguard_live_endpoint":wg_live,"wireguard":wg_state(),
+      "connection":{"location":fields.get("Connection location"),"protocol":fields.get("Protocol"),
+        "endpoint_or_exit":fields.get("Connection IP address"),
+        "kill_switch":fields.get("Internet Kill Switch"),"kill_switch_toggle":"status-only: PureVPN CLI exposes no kill-switch command"},
+      "manual_wireguard_profiles":"CLI has no profile/config command; daemon generates endpoint per connection. Manual profiles are generated in PureVPN Member Area Manual Configuration and must be activated promptly (guides state 30 min, one older guide 5 min). No key handled in TriGate.",
+      "login_method":"Official CLI login is device OAuth activation code + complete URL in browser. CLI has no username/password form. Manual VPN credentials are a separate fallback in Coolify environment only, never UI/chat fields."}
+
 def agent_action(action, body):
     body = body or {}
+    if action != "logs": log_event(f"action {action} start region={body.get('region','')} protocol={body.get('protocol','')}")
+    try:
+        result=_agent_action(action,body)
+    except Exception as e:
+        log_event(f"action {action} exception {e}"); raise
+    if action != "logs": log_event(f"action {action} done ok={result.get('ok') if isinstance(result,dict) else '?'}")
+    return result
+def _agent_action(action, body):
+    body = body or {}
     if action == "diagnostics": return diagnostics()
+    if action == "endpoints": return endpoints_profiles()
     if action == "version": return run_cli(["--version"], 20)
     if action == "help": return run_cli(["--help"], 20)
     if action == "account": return run_cli(["-a"], 30)
@@ -321,10 +393,10 @@ def agent_action(action, body):
         "note": "Listeners open 30s on PF ports; test exit_ip:port externally, then inbound_status."}
     if action == "inbound_status": return {"ok": True, **_inbound}
     if action == "logs":
-        out = []
+        out = ["TriGate agent action log (scrubbed, last 100):"] + list(_LOG[-100:])
         for path in ["/tmp/login-complete.log"]:
-            if os.path.exists(path): out.append(path + ":\n" + open(path).read()[-3000:])
-        return {"ok": True, "output": scrub("\n".join(out) or "no logs yet")}
+            if os.path.exists(path): out.append(path + ":\n" + open(path).read()[-2000:])
+        return {"ok": True, "output": scrub("\n".join(out)), "lines": len(_LOG)}
     return {"ok": False, "error": f"unknown action {action}"}
 
 TOOLS = [
@@ -346,6 +418,7 @@ TOOLS = [
  ("purevpn_logs", "Scrubbed log tail", {}),
  ("purevpn_version", "CLI version", {}),
  ("purevpn_help", "CLI help", {}),
+ ("purevpn_endpoints", "Scrubbed UDP/TCP/WireGuard endpoints and daemon-generated profiles; kill-switch status", {}),
 ]
 TOOL_ACTION = {t[0]: t[0].replace("purevpn_", "") for t in TOOLS}
 TOOL_ACTION.update({"purevpn_protocol_set": "protocol_set", "purevpn_login_start": "login_start",
