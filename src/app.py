@@ -357,7 +357,16 @@ def _agent_action(action, body):
         if proto: steps.append(run_cli(["-p", proto], 60))
         steps.append(run_cli(["-r"], 80))
         return {"ok": steps[-1]["ok"], "steps": steps, "info": run_cli(["-n"], 30)}
-    if action == "logout": return run_cli(["-o"], 60)
+    if action == "logout":
+        # CLI -o while connected reports finished but session stays logged in
+        # (proven live 2026-12-21); disconnect first, then logout, verify.
+        steps, clean = ensure_disconnected()
+        r = run_cli(["-o"], 60); steps.append(r)
+        acct = run_cli(["-a"], 30)
+        logged_out = not (re.search(r"active|paid", acct["output"], re.I) and "unable" not in acct["output"].lower())
+        return {"ok": bool(r["ok"] and logged_out), "steps": steps, "cleanup": clean,
+                "account": acct, "logged_out": logged_out,
+                **({} if logged_out else {"error": "Logout did not clear the session; account still active."})}
     if action == "login_start":
         acct = run_cli(["-a"], 30)
         if re.search(r"active|paid|expir", acct["output"], re.I) and "unable" not in acct["output"].lower():
