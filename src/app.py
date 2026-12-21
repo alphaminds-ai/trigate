@@ -183,6 +183,14 @@ def _connected(info_output):
     return "connected" in t and "not connected" not in t and "connect your vpn" not in t
 
 def ensure_disconnected():
+    # Root cause of the 2026-12-20 sequential-connect hang was NOT daemon
+    # session state: PID 1 was python3 /app.py, which never reaps orphaned
+    # children. After the first disconnect an [openvpn] zombie stayed
+    # parented to PID 1, and the daemon connect command starts with
+    # `killall -w openvpn`, which waits forever for that zombie to die, so
+    # OpenVPN never started and the CLI hung at "Checking authentication".
+    # Fix is compose `init: true` (tini as PID 1 reaps orphans). Restarting
+    # the daemon made it worse (orphaned its children); do not re-add it.
     info = run_cli(["-n"], 30)
     steps = []
     if _connected(info["output"]):
