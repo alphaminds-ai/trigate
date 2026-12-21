@@ -316,6 +316,7 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n else b""
     def do_GET(self):
+        self.path = self.path.split("?",1)[0]  # cache-bust query must not 404 the dashboard
         if self.path == "/health":
             return self.send_json({"ok": True, "mode": MODE})
         if MODE == "controld":
