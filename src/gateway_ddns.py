@@ -615,8 +615,17 @@ def controld_api(path):
     return {"ok": code == 200, "http": code, "data": data}
 
 _telemetry = []
+_home_ip = {"ip": None, "ts": 0}
+def home_public_ip():
+    if _home_ip["ip"] and time.time() - _home_ip["ts"] < 300: return _home_ip["ip"]
+    try:
+        with urllib.request.urlopen("https://api.ipify.org", timeout=8) as r:
+            ip = r.read().decode().strip()
+        if re.match(r"^[0-9.]+$", ip): _home_ip.update(ip=ip, ts=time.time())
+    except Exception: pass
+    return _home_ip["ip"]
 def telemetry_sample(handler=None):
-    sample = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    sample = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "home_ip": home_public_ip()}
     try:
         dd = None
         req = urllib.request.Request(DDNS_URL + "/status", method="POST", data=b"{}",
@@ -705,7 +714,10 @@ details[open]>summary::after{content:"▾"}
 details>summary h2{margin:0}.note{font-size:13px;color:var(--mut);margin:6px 0 0}
 .pill{min-height:40px;padding:8px 18px}.badge{font-size:12px;color:var(--mut);border:1px solid var(--bd);border-radius:999px;padding:4px 10px}
 .cfg{display:grid;grid-template-columns:minmax(150px,240px) 1fr;gap:6px;align-items:center}
-@media(max-width:560px){.cfg{grid-template-columns:1fr}header{align-items:flex-start}}
+#regionSearch,#region{flex:1 1 100%;min-width:0;width:100%}
+.action-result{border:1px solid var(--bd);background:var(--surface-2);border-radius:14px;padding:10px 14px;margin:8px 0;font-size:14px;overflow-wrap:anywhere}
+.action-result:empty{display:none}button:disabled{opacity:.55;cursor:wait}
+@media(max-width:560px){.cfg{grid-template-columns:1fr}header{align-items:flex-start}.kv{grid-template-columns:minmax(118px,44%) 1fr}}
 </style>
 <script>(function(){try{var t=localStorage.getItem('trigate-theme');
 if(t==='dark'||(!t&&matchMedia('(prefers-color-scheme: dark)').matches))
@@ -717,7 +729,7 @@ document.documentElement.setAttribute('data-theme','dark')}catch(e){}})()</scrip
 <section class="card"><h2>Monitoring</h2>
 <div class="strip"><span id="dotVpn">● VPN</span><span id="dotCf">● Cloudflare</span><span id="dotCd">● ControlD</span>
 <span class="metric">Latency <b id="monLatency">—</b></span>
-<span class="metric">Public exit <b id="monExit">—</b></span>
+<span class="metric">VPN exit (internet) <b id="monExit">—</b></span><span class="metric">Home public IP <b id="monHome">—</b></span>
 <span class="metric">Last check <b id="monCheck">—</b></span>
 <span class="metric">Inbound listeners <b id="monInbound">—</b></span>
 <label class="tgl"><span class="switch"><input type="checkbox" id="autoRefresh" checked onchange="refreshTimer()"><span class="slider"></span></span>Auto-refresh</label>
@@ -729,27 +741,27 @@ document.documentElement.setAttribute('data-theme','dark')}catch(e){}})()</scrip
 <div class="grid">
 <section class="card svc"><details id="cardPurevpn" open><summary><span class="dot" id="dotVpnCard">●</span><h2>PureVPN</h2><span class="sum" id="sumVpn">—</span></summary><dl class="kv" id="vpnStatus"><dt>Status</dt><dd>Loading…</dd></dl><p class="note" id="vpnNote"></p>
 <div class="row"><label class="tgl"><span class="switch"><input type="checkbox" id="vpnToggle" onchange="vpnToggleFn(this)"><span class="slider"></span></span>Connected</label></div>
-<div class="row"><input id="regionSearch" type="search" placeholder="Search country name or ISO" aria-label="Search country" oninput="renderRegions()">
+<div class="row"><input id="regionSearch" type="search" placeholder="Search country or ISO" aria-label="Search country" oninput="renderRegions()">
 <select id="region" aria-label="Region"></select></div>
 <div class="row" role="group" aria-label="Protocol">
 <button type="button" class="pill" data-proto="UDP" onclick="setProto('UDP')">UDP</button>
 <button type="button" class="pill ghost" data-proto="TCP" onclick="setProto('TCP')">TCP</button>
 <button type="button" class="pill ghost" data-proto="WireGuard" onclick="setProto('WireGuard')">WireGuard</button>
 <span class="badge" id="wgBadge">WireGuard region-dependent: works US · UAE · Netherlands; handshake fails IN · DE · GB · SG · TR · JP · EG (ticket 2344420)</span>
+<p class="muted">WireGuard manual profiles: the PureVPN CLI has no profile or config command; the daemon generates the WireGuard endpoint per connection. Manual WireGuard profiles are generated in the PureVPN Member Area under Manual Configuration (choose country or city, WireGuard, device, Generate Configuration) and must be activated promptly — PureVPN guides state 30 minutes, one older guide states 5 minutes. No profile file or key is handled in TriGate.</p>
 <select id="proto" aria-label="Protocol" style="display:none"><option>UDP</option><option>TCP</option><option>WireGuard</option></select></div>
 <div class="row"><label class="tgl"><span class="switch"><input type="checkbox" id="pfOnly" checked onchange="renderRegions()"><span class="slider"></span></span>Port-forwarding regions only</label></div>
-<div class="row"><button class="ghost" onclick="act('recommended',{protocol:proto.value})">Recommended</button>
-<button class="ghost" onclick="act('latency')">Latency test</button>
-<button class="ghost" onclick="act('inbound_test')">Inbound test</button>
-<button class="ghost" onclick="loginStart()">Activation code</button>
-<button class="ghost" onclick="act('login_status')">Login status</button>
-<button class="ghost" onclick="act('inbound_status')">Inbound counts</button>
-<button class="ghost" onclick="act('logs')">Logs</button>
-<button class="ghost" onclick="if(confirm('Logout from PureVPN?'))act('logout')">Logout</button></div>
-<details><summary><h3 style="margin:0">CLI help</h3></summary>
-<div class="row"><button class="ghost" onclick="act('help')">Load help</button>
-<button class="ghost" onclick="act('protocols')">Protocol list</button>
-<button class="ghost" onclick="act('locations',{pf_only:true})">PF locations</button></div></details>
+<div class="row"><button class="ghost" onclick="act('recommended',{protocol:proto.value},this)">Recommended</button>
+<button class="ghost" onclick="act('latency',{},this)">Latency test</button>
+<button class="ghost" onclick="act('inbound_test',{},this)">Inbound test</button>
+<button class="ghost" onclick="act('inbound_status',{},this)">Inbound counts</button>
+<button class="ghost" onclick="act('logs',{},this)">Logs</button>
+<button class="ghost" onclick="act('endpoints',{},this)">Endpoints &amp; profiles</button>
+</div><div class="row"><label class="tgl"><span class="switch"><input type="checkbox" id="authToggle" onchange="authToggleFn(this)"><span class="slider"></span></span><span id="authLabel">VPN logged out</span></label><span class="note">Official CLI login is device activation, not username/password: turning On opens an activation code and complete link to sign in securely in your browser. There is no password field here or in chat. Manual VPN credentials are a separate fallback in Coolify environment only. Off = logout, disconnects session.</span></div>
+<div class="action-result" id="actionResult" aria-live="polite"></div><details><summary><h3 style="margin:0">CLI help</h3></summary>
+<div class="row"><button class="ghost" onclick="act('help',{},this)">Load help</button>
+<button class="ghost" onclick="act('protocols',{},this)">Protocol list</button>
+<button class="ghost" onclick="act('locations',{pf_only:true},this)">PF locations</button></div></details>
 <div class="row" aria-label="Forwarded ports"><span class="mut">Forwarded ports</span>
 <span class="badge">8443</span><span class="badge">8444</span><span class="badge">9443</span><span class="badge">18080</span>
 <span class="note">Portal policy is external: change ports in PureVPN member area (max 15), then update listeners. Inbound test/counts verify delivery.</span></div>
@@ -782,13 +794,25 @@ Status below is masked set/not-set only; values are never shown.</p>
 <button class="ghost" onclick="loadAll()">Refresh all</button></div></details></section>
 <section class="card"><details id="outDetails"><summary><h2>Output</h2><span class="mut" id="outSummary">Ready</span></summary><pre id="out">No action run yet.</pre></details></section>
 </main></div><script>
-let regions=[],cfg={},lastDdns=null,connectedIso=null,connectedProto=null;
+let regions=[],cfg={},lastDdns=null,connectedIso=null,connectedProto=null,lastHomeIp=null;
 const esc=v=>String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function kv(id,pairs){document.getElementById(id).innerHTML=pairs.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}
 const yesno=v=>v===true?'Yes':v===false?'No':'—';
 const fmtTs=v=>{if(!v)return '—';const d=new Date(v);return isNaN(d)?String(v):d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'})};
 function setOut(label,obj){document.getElementById('outSummary').textContent=label;
- document.getElementById('out').textContent=typeof obj==='string'?obj:JSON.stringify(obj,null,2)}
+ document.getElementById('out').textContent=typeof obj==='string'?obj:JSON.stringify(obj,null,2);
+ const ar=document.getElementById('actionResult');if(ar)ar.textContent=label;
+ const od=document.getElementById('outDetails');if(od&&/finished|failed|cancelled|already/.test(label))od.open=true}
+function humanResult(a,r){if(!r)return a+' finished';if(r.ok===false)return a+' failed — '+(r.error||'see Output below');
+ if(a==='latency')return 'Latency finished — average '+(r.avg_ms!=null?r.avg_ms+' ms':'unknown')+' (ping 1.1.1.1 through current route)';
+ if(a==='inbound_test')return 'Inbound test finished — forwarders listening on '+(Object.keys(r.listening||{}).join(', ')||'PF ports')+'; external delivery is proven by hitting the VPN exit ports';
+ if(a==='inbound_status')return 'Inbound counts finished — '+JSON.stringify(r.counts||{});
+ if(a==='login_status')return 'Login status finished — '+(r.account&&/active|paid/i.test(r.account.output||'')?'account active':'see Output below');
+ if(a==='logs')return 'Logs finished — '+(r.lines!=null?r.lines+' scrubbed action lines':'see Output below');
+ if(a==='endpoints')return 'Endpoints & profiles finished — '+(r.connection?((r.connection.protocol||'')+' '+(r.connection.location||'')+' kill switch '+(r.connection.kill_switch||'unknown')+' (status-only)'):'see Output below');
+ if(a==='recommended')return 'Recommended finished — '+(r.info?((r.info.output||'').match(/Connection location:.*/)||['connected'])[0]:'see status above');
+ if(a==='connect')return 'Connect finished — see status above';if(a==='disconnect')return 'Disconnect finished — see status above';
+ return a+' finished — see Output below'}
 const $=id=>document.getElementById(id);
 async function jfetch(url,body){const r=await fetch(url,{method:body===undefined?'GET':'POST',
  headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
@@ -797,18 +821,33 @@ async function jfetch(url,body){const r=await fetch(url,{method:body===undefined
 const api=(a,b={})=>jfetch('/api/'+a,b);
 async function doLogin(){loadAll()}
 let busy=false;
-async function act(a,b={}){if(busy)return;busy=true;
+async function act(a,b={},btn=null){if(busy){setOut('Busy — wait for the current action to finish','Another action is running. Buttons re-enable when it completes.');return}busy=true;
+ const oldLabel=btn?btn.textContent:null;if(btn)btn.textContent='Running…';
  document.querySelectorAll('#main button,#main select,#main input').forEach(el=>el.disabled=true);
  setOut('Running '+a+'…','Running '+a+' — connecting can take up to a minute. Please wait…');
- try{const r=await api(a,b);
-  setOut(r&&r.ok===false?(a+' failed — '+(r.error||'see output')):(a+' finished'),r)}
- catch(e){setOut(a+' failed',String(e))}
- busy=false;document.querySelectorAll('#main button,#main select,#main input').forEach(el=>el.disabled=false);
+ try{const r=await api(a,b);setOut(humanResult(a,r),r)}
+ catch(e){setOut(a+' failed — '+String(e),String(e))}
+ busy=false;if(btn)btn.textContent=oldLabel;
+ document.querySelectorAll('#main button,#main select,#main input').forEach(el=>el.disabled=false);
  await loadStatus();ddnsLoad();cdLoad()}
+async function logoutFn(btn){if(!confirm('Logout from PureVPN? This disconnects the VPN session.')){setOut('Logout cancelled','Logout cancelled — still logged in.');return false}await act('logout',{},btn);return true}
+async function authToggleFn(el){if(el.checked){await loginStart(null);await loadStatus()}
+ else{if(!confirm('Logout from PureVPN? This disconnects the VPN session and you will need activation to log in again.')){el.checked=true;setOut('Logout cancelled','Logout cancelled — still logged in.');return}
+  await act('logout',{});await loadStatus()}}
 async function vpnToggleFn(el){if(el.checked)await act('connect',{region:$('region').value,protocol:$('proto').value});
  else await act('disconnect')}
-async function loginStart(){const r=await api('login_start');setOut('Activation code',r);
- if(r.complete_url)$('activation').innerHTML='Activate within about 6 minutes: <a href="'+r.complete_url+'" target="_blank" rel="noopener">activation link</a> Code: <b>'+r.code+'</b>'}
+async function loginStart(btn=null){if(busy){setOut('Busy — wait for the current action to finish','Another action is running.');return}busy=true;
+ const oldLabel=btn?btn.textContent:null;if(btn)btn.textContent='Running…';
+ document.querySelectorAll('#main button,#main select,#main input').forEach(el=>el.disabled=true);
+ setOut('Running activation code…','Checking account / generating activation code…');
+ try{const r=await api('login_start');
+  if(r.already_logged_in){setOut('Activation code — already logged in, account active',r);$('activation').textContent='Already logged in. No activation code needed.'}
+  else if(r.complete_url){setOut('Activation code ready — activate within about 6 minutes',r);
+   $('activation').innerHTML='Activate within about 6 minutes: <a href="'+r.complete_url+'" target="_blank" rel="noopener">activation link</a> Code: <b>'+r.code+'</b>'}
+  else setOut('Activation code failed — '+(r.error||'see Output below'),r)}
+ catch(e){setOut('Activation code failed — '+String(e),String(e))}
+ busy=false;if(btn)btn.textContent=oldLabel;
+ document.querySelectorAll('#main button,#main select,#main input').forEach(el=>el.disabled=false)}
 function setProto(p){$('proto').value=p;document.querySelectorAll('.pill').forEach(b=>b.classList.toggle('ghost',b.dataset.proto!==p))}
 function renderRegions(){const keep=connectedIso||$('region').value;
  const q=($('regionSearch')?.value||'').trim().toLowerCase();
@@ -828,19 +867,21 @@ async function loadStatus(){try{const s=await api('status');const info=s.info?.o
  $('dotVpnCard').style.color=connected?'var(--ok)':'var(--bad)';
  $('sumVpn').textContent=connected?((loc||'Connected')+' · '+(f['Protocol']||'')):'Not connected';
  const pairs=[['Status',connected?'Connected':'Not connected'],['Location',loc||'—'],
-  ['Protocol',f['Protocol']||'—'],['Public exit (detected)',lastDdns?.exit_ip||'—'],
-  ['CLI-reported address',f['Connection IP address']||'—'],
+  ['Protocol',f['Protocol']||'—'],['VPN exit (detected from internet)',lastDdns?.exit_ip||'—'],
+  ['CLI-reported VPN endpoint',f['Connection IP address']||'—'],
+  ['Home public IP (not VPN)',lastHomeIp||'—'],
   ['Kill switch',f['Internet Kill Switch']||'—'],['Peer-to-peer',f['P2P Allowed']||'—'],
   ['Address type',f['IP Type']||'—'],['Client version',(s.version?.output||'').trim()||'—']];
  kv('vpnStatus',pairs);
- $('vpnNote').textContent=(lastDdns?.exit_ip&&f['Connection IP address']&&lastDdns.exit_ip!==f['Connection IP address'])
-  ?'Public exit is the address the internet sees and DNS publishes. The CLI-reported address is the connection endpoint PureVPN reports; they can differ on shared exits.':'';
+ $('vpnNote').textContent='VPN exit (detected from internet) is what websites see and DNS publishes. CLI-reported VPN endpoint is the address PureVPN itself reports for this session. They are often the same; on some shared exits they differ. Home public IP is your house connection seen without the VPN tunnel.';
  const a=parseKvLines(s.account?.output||'');
+ const loggedIn=/active|paid/i.test(s.account?.output||'')&&!/unable|not logged/i.test(s.account?.output||'');
+ $('authToggle').checked=loggedIn;$('authLabel').textContent=loggedIn?'VPN logged in':'VPN logged out';
  kv('account',Object.keys(a).length?Object.entries(a):[['Account','—']]);
  }catch(e){kv('vpnStatus',[['Status','Unavailable'],['Error',String(e)]])}}
 async function ddnsLoad(){const d=await jfetch('/ddns-api/status');cfg=d.config||{};lastDdns=d;
  const published=(d.published||[]).join(', ')||'—';
- kv('ddnsStatus',[['Public exit',d.exit_ip||'—'],['Published record',published],
+ kv('ddnsStatus',[['VPN exit (internet)',d.exit_ip||'—'],['Published record',published],
   ['Record type',(d.published_cname||[]).length?'CNAME (rollback hostname)':'A'],
   ['Matches exit',d.mismatch===false?'Yes':d.mismatch===true?'No — mismatch':'—'],
   ['VPN connected',yesno(d.vpn_connected)],['Mode',d.dry_run?'Dry-run':'Live updates'],
@@ -884,7 +925,7 @@ async function telemetryLoad(){try{const d=await jfetch('/telemetry/status',{});
  $('dotVpn').style.color=cf.vpn_connected?'var(--ok)':'var(--bad)';
  $('dotCf').style.color=cf.mismatch?'var(--bad)':'var(--ok)';
  $('dotCd').style.color=cd.running?'var(--ok)':'var(--bad)';
- if(cf.exit_ip)$('monExit').textContent=cf.exit_ip;
+ if(cf.exit_ip)$('monExit').textContent=cf.exit_ip;if(d.sample.home_ip){lastHomeIp=d.sample.home_ip;$('monHome').textContent=lastHomeIp}
  $('monCheck').textContent=fmtTs(cf.last_check||d.sample.ts);
  if(d.latency_avg_ms)$('monLatency').textContent=Math.round(d.latency_avg_ms)+' ms';
  try{const h=await jfetch('/telemetry/history',{});
