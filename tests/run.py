@@ -48,6 +48,7 @@ check("login clarification device activation not password",
 check("no password input in gateway UI", '<input type="password"' not in gw and "<input id=\"tok\"" not in gw)
 check("action result visible region", 'id="actionResult"' in gw and "humanResult" in gw)
 check("exit labels clear", "VPN exit (detected from internet)" in gw and "Home public IP (not VPN)" in gw and "CLI-reported VPN endpoint" in gw)
+check("query string dashboard not 404", 'self.path.split("?",1)[0]' in gw)
 check("kill switch status-only honest", "Kill switch" in gw and "status-only" in app)
 # MCP coverage incl endpoints
 tool_names=[t[0] for t in appmod.TOOLS]
